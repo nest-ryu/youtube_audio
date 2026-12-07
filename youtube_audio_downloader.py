@@ -902,10 +902,16 @@ def render_media_url_section(downloader: "YouTubeAudioDownloader"):
         "오디오 파일 주소(.mp3 등)를 넣으면 MP3로 받을 수 있습니다."
     )
 
+    if 'media_input_value' not in st.session_state:
+        st.session_state.media_input_value = ""
+    if 'media_input_key' not in st.session_state:
+        st.session_state.media_input_key = 0
+
     url_input = st.text_input(
         "영상·오디오 주소",
+        value=st.session_state.media_input_value,
         placeholder="예: https://soundcloud.com/계정/곡이름  또는  https://.../audio.mp3",
-        key="media_url_input",
+        key=f"media_url_input_{st.session_state.media_input_key}",
     )
 
     col1, col2 = st.columns([1, 3])
@@ -915,7 +921,8 @@ def render_media_url_section(downloader: "YouTubeAudioDownloader"):
         if st.button("🧹 입력·결과 지우기", key="media_clear"):
             st.session_state.media_item = None
             st.session_state.media_files = []
-            st.session_state.media_url_input = ""
+            st.session_state.media_input_value = ""
+            st.session_state.media_input_key += 1  # 입력창을 새로 만들어 내용을 비운다
             st.rerun()
 
     if check_clicked and url_input.strip():
