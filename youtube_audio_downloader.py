@@ -766,6 +766,8 @@ def _render_download_button(file_path: str, file_name: str, key: str, mime: str 
             file_name=file_name,
             mime=mime,
             key=key,
+            # 클릭해도 앱을 다시 실행하지 않게 함 → 큰 파일도 다운로드가 끊기지 않음
+            on_click="ignore",
         )
     except Exception as e:
         st.error(f"파일 읽기 오류: {e}")
@@ -883,6 +885,8 @@ def render_bbc_tab():
                     file_name=item['file_name'],
                     mime="audio/mpeg",
                     key=f"bbc_dl_{ep_id}",
+                    # 클릭해도 앱을 다시 실행하지 않게 함 → 큰 파일도 다운로드가 끊기지 않음
+                    on_click="ignore",
                 )
             st.markdown("---")
         if st.button("🗑️ 준비된 목록 비우기", key="bbc_clear"):
