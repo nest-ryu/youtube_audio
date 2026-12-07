@@ -168,6 +168,19 @@ def _bbc_high_quality_url(url: str) -> str:
     return upgraded
 
 
+def _find_episode_page_mp3(page_url: str) -> str:
+    """BBC Learning English 에피소드 페이지에서 가장 음질이 좋은 MP3 주소를 찾는다."""
+    if not page_url or "/learningenglish/english/features/" not in page_url:
+        return ""
+    try:
+        resp = requests.get(page_url, headers={"User-Agent": UA}, timeout=(10, 40))
+        resp.raise_for_status()
+    except Exception:  # noqa: BLE001 - 못 찾으면 다음 후보로 넘어간다
+        return ""
+    found = re.findall(r'https://downloads\.bbc\.co\.uk/[^"\'<> ]+\.mp3', resp.text)
+    return found[0] if found else ""
+
+
 @st.cache_data(ttl=900, show_spinner=False)
 def fetch_bbc_episodes(feed_id: str, max_items: int = 60) -> Dict:
     """BBC 공식 RSS 피드에서 에피소드 목록(제목·날짜·길이·오디오 URL)을 읽는다."""
@@ -218,8 +231,15 @@ def fetch_bbc_episodes(feed_id: str, max_items: int = 60) -> Dict:
         guid = (item.findtext("guid") or "").strip()
         episode_id = guid.split(":")[-1] if guid else audio_url[-24:]
 
+        description_text = html.unescape(item.findtext("description") or "")
+        page_candidates = re.findall(
+            r'https?://www\.bbc\.co\.uk/learningenglish/english/features/[^"\'<>\s]+',
+            description_text,
+        )
+
         episodes.append({
             "id": episode_id,
+            "ep_page": page_candidates[0] if page_candidates else "",
             "title": title,
             "subtitle": _strip_html(item.findtext(f"{{{ITUNES_NS}}}subtitle") or ""),
             "published": published_date,
@@ -240,11 +260,18 @@ def fetch_bbc_episodes(feed_id: str, max_items: int = 60) -> Dict:
 
 
 @st.cache_data(ttl=3600, max_entries=16, show_spinner=False)
-def fetch_bbc_audio(urls: Tuple[str, ...]) -> Tuple[Optional[bytes], str, str]:
-    """BBC 공식 오디오를 서버에서 받아 MP3 바이트로 돌려준다. (고음질 → 원본 순서)"""
+def fetch_bbc_audio(page_url: str, urls: Tuple[str, ...]) -> Tuple[Optional[bytes], str, str]:
+    """BBC 공식 오디오를 서버에서 받아 MP3 바이트로 돌려준다.
+
+    에피소드 페이지의 고음질 MP3(260kbps) → 피드 고음질(128kbps) → 피드 원본 순서로 시도한다.
+    """
     last_error = ""
     seen = set()
-    for url in urls:
+
+    page_mp3 = _find_episode_page_mp3(page_url)
+    candidates = ([page_mp3] if page_mp3 else []) + list(urls)
+
+    for url in candidates:
         if not url or url in seen:
             continue
         seen.add(url)
@@ -779,6 +806,10 @@ def render_bbc_tab():
     st.caption(
         f"피드: [{feed['feed_title']}]({feed['feed_url']}) · 최신 {len(feed['episodes'])}개 중 {len(episodes)}개 표시"
     )
+    st.caption(
+        "용량은 피드 표기(저용량) 기준입니다. 실제로는 **에피소드 페이지의 고음질 MP3(260kbps) → "
+        "피드 고음질(128kbps) → 피드 원본** 순서로 받으므로 더 클 수 있습니다."
+    )
 
     if 'bbc_ready' not in st.session_state:
         st.session_state.bbc_ready = {}
@@ -791,7 +822,7 @@ def render_bbc_tab():
                 selected.append(ep)
         with col_info:
             title = html.escape(ep['title'])
-            meta = f"📅 {ep['published'] or '-'} · ⏱️ {ep['duration_str']} · 💽 {ep['size_str']} (원본 저용량 기준)"
+            meta = f"📅 {ep['published'] or '-'} · ⏱️ {ep['duration_str']} · 💽 {ep['size_str']} 이상"
             st.markdown(f"<div style='font-size:19px; margin-bottom:2px;'>{title}</div>", unsafe_allow_html=True)
             if ep['page_url']:
                 st.markdown(
@@ -813,7 +844,9 @@ def render_bbc_tab():
             for i, ep in enumerate(selected):
                 status.info(f"📥 내려받는 중 ({i + 1}/{len(selected)}): {ep['title']}")
                 progress.progress((i + 1) / len(selected))
-                data, used_url, error = fetch_bbc_audio((ep['hq_url'], ep['audio_url']))
+                data, used_url, error = fetch_bbc_audio(
+                    ep.get('ep_page', ''), (ep['hq_url'], ep['audio_url'])
+                )
                 if data:
                     file_name = f"{ep['published'] or 'BBC'}_{_make_filesafe_title(ep['title'])}.mp3"
                     st.session_state.bbc_ready[ep['id']] = {
