@@ -600,6 +600,66 @@ def main():
                         
                         st.markdown("---")
 
+    # 임시 진단 모드 (?probe=1)
+    if 'probe' in st.query_params:
+        _render_probe(downloader)
+
+
+def _render_probe(downloader: "YouTubeAudioDownloader"):
+    """임시 진단 화면: ?probe=1 로 접근했을 때만 나타난다."""
+    st.markdown("---")
+    st.subheader("🔬 진단 모드 (임시)")
+    video_id = st.text_input("영상 ID", value="gQQ2QBkCuJ8", key="probe_video_id")
+    if not st.button("진단 실행", key="probe_run"):
+        return
+
+    configs = [
+        ('default', {}),
+        ('android_vr', {'extractor_args': {'youtube': {'player_client': ['android_vr']}}}),
+        ('web_safari(HLS)', {
+            'extractor_args': {'youtube': {'player_client': ['web_safari']}},
+            'format': 'bestaudio[protocol^=m3u8]/bestaudio/best',
+        }),
+        ('web_embedded', {'extractor_args': {'youtube': {'player_client': ['web_embedded']}}}),
+        ('tv_simply', {'extractor_args': {'youtube': {'player_client': ['tv_simply']}}}),
+        ('tv+web_embedded', {'extractor_args': {'youtube': {'player_client': ['tv', 'web_embedded']}}}),
+        ('android', {'extractor_args': {'youtube': {'player_client': ['android']}}}),
+        ('ios(HLS)', {
+            'extractor_args': {'youtube': {'player_client': ['ios']}},
+            'format': 'bestaudio[protocol^=m3u8]/bestaudio/best',
+        }),
+    ]
+
+    probe_dir = os.path.join(downloader.download_dir, 'probe')
+    os.makedirs(probe_dir, exist_ok=True)
+    base_opts = dict(downloader.ydl_opts)
+    base_opts['postprocessors'] = []  # 진단에서는 mp3 변환 생략
+    url = f"https://www.youtube.com/watch?v={video_id}"
+
+    for idx, (label, overrides) in enumerate(configs):
+        opts = dict(base_opts)
+        opts['outtmpl'] = os.path.join(probe_dir, f"{idx}_%(ext)s")
+        opts.update(overrides)
+        started = time.time()
+        try:
+            with YoutubeDL(opts) as ydl:
+                ydl.download([url])
+            files = [f for f in os.listdir(probe_dir) if f.startswith(f"{idx}_")]
+            if files:
+                size = sum(os.path.getsize(os.path.join(probe_dir, f)) for f in files)
+                result = f"OK · {size:,} bytes · {int(time.time() - started)}s"
+            else:
+                result = "결과 파일 없음"
+        except Exception as exc:
+            result = f"실패: {str(exc).strip() or exc.__class__.__name__}"
+        st.code(f"{label}: {result}", language=None)
+        for f in os.listdir(probe_dir):
+            if f.startswith(f"{idx}_"):
+                try:
+                    os.remove(os.path.join(probe_dir, f))
+                except OSError:
+                    pass
+
 
 if __name__ == "__main__":
     main()
