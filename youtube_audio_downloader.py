@@ -10,17 +10,46 @@ import streamlit as st
 from typing import List, Dict
 import time
 import io
+import shutil
+import sys
 import unicodedata
 import re
 
 try:
     from yt_dlp import YoutubeDL
+    from yt_dlp.version import __version__ as YTDLP_VERSION
 except ImportError:
+    YTDLP_VERSION = None
     st.error("yt-dlp가 설치되어 있지 않습니다. 'pip install yt-dlp'를 실행해주세요.")
     st.stop()
 
+try:
+    from yt_dlp.networking.impersonate import ImpersonateTarget
+    IMPERSONATE_CHROME = ImpersonateTarget(client='chrome')
+except Exception:  # 구버전 yt-dlp 호환
+    IMPERSONATE_CHROME = None
+
 
 class YouTubeAudioDownloader:
+    # YouTube가 데이터센터 IP를 차단(403 / 봇 확인)할 때 순서대로 시도할 설정 조합.
+    # 앞의 설정이 실패하면 다음 클라이언트 조합으로 자동 재시도한다.
+    DOWNLOAD_ATTEMPTS = (
+        ('기본 설정', {}),
+        ('tv / web_embedded 클라이언트', {
+            'extractor_args': {'youtube': {'player_client': ['tv', 'tv_simply', 'web_embedded']}},
+        }),
+        ('android_vr / ios 클라이언트', {
+            'extractor_args': {'youtube': {'player_client': ['android_vr', 'ios']}},
+            'format': 'bestaudio[protocol^=m3u8]/bestaudio/best',
+            'impersonate': IMPERSONATE_CHROME,
+        }),
+        ('mweb / web_safari 클라이언트', {
+            'extractor_args': {'youtube': {'player_client': ['mweb', 'web_safari']}},
+            'format': 'bestaudio[protocol^=m3u8]/bestaudio/best',
+            'impersonate': IMPERSONATE_CHROME,
+        }),
+    )
+
     def __init__(self, download_dir: str = "downloads"):
         """
         초기화
@@ -31,6 +60,7 @@ class YouTubeAudioDownloader:
         self.download_dir = download_dir
         if not os.path.exists(download_dir):
             os.makedirs(download_dir)
+        self.last_error = ""
         
         # yt-dlp 옵션 설정
         # Streamlit Cloud에서는 FFmpeg가 PATH에 있을 것으로 예상
@@ -47,6 +77,13 @@ class YouTubeAudioDownloader:
             'noprogress': True,
             'progress_hooks': [],
             'postprocessor_hooks': [],
+            # YouTube JS 챌린지(nsig / PO token) 해결용 런타임
+            'js_runtimes': self._js_runtimes(),
+            # 네트워크 안정성
+            'force_ipv4': True,
+            'retries': 3,
+            'fragment_retries': 3,
+            'socket_timeout': 30,
         }
 
         # 진행 표시 훅 연결
@@ -56,6 +93,17 @@ class YouTubeAudioDownloader:
         # Streamlit 세션 상태에 진행상황 저장용
         if 'progress' not in st.session_state:
             st.session_state.progress = None
+
+    @staticmethod
+    def _js_runtimes() -> Dict[str, Dict]:
+        """사용 가능한 JavaScript 런타임을 yt-dlp 형식으로 반환."""
+        runtimes: Dict[str, Dict] = {}
+        venv_bin = os.path.dirname(sys.executable)
+        for name in ('deno', 'node', 'bun'):
+            path = shutil.which(name) or os.path.join(venv_bin, name)
+            if path and os.path.exists(path):
+                runtimes[name] = {'path': path}
+        return runtimes or {'deno': {}}
 
     def _normalize_visible_text(self, text: str) -> str:
         """유니코드 수학 볼드 등 특수 스타일 문자를 일반 문자로 정규화."""
@@ -248,28 +296,67 @@ class YouTubeAudioDownloader:
         Returns:
             다운로드된 파일 경로 (성공 시)
         """
-        try:
-            st.session_state.progress = {'status': 'downloading', 'percent': 0}
-            # 파일명 안전화 적용
-            safe_title = self._make_filesafe_title(video_title or "")
+        st.session_state.progress = {'status': 'downloading', 'percent': 0}
+        self.last_error = ""
+        # 파일명 안전화 적용
+        safe_title = self._make_filesafe_title(video_title or "")
+
+        errors: List[str] = []
+        for label, overrides in self.DOWNLOAD_ATTEMPTS:
             ydl_opts_local = dict(self.ydl_opts)
             ydl_opts_local['outtmpl'] = os.path.join(self.download_dir, f"{safe_title}.%(ext)s")
-            with YoutubeDL(ydl_opts_local) as ydl:
-                ydl.download([video_url])
-            # 예상 경로 우선 반환
-            expected_path = os.path.join(self.download_dir, f"{safe_title}.mp3")
-            if os.path.exists(expected_path):
-                return expected_path
-            # 폴백: 가장 최근 mp3 파일
-            files = os.listdir(self.download_dir)
-            mp3_files = [f for f in files if f.endswith('.mp3')]
-            if mp3_files:
-                mp3_files.sort(key=lambda x: os.path.getmtime(os.path.join(self.download_dir, x)), reverse=True)
-                return os.path.join(self.download_dir, mp3_files[0])
+            ydl_opts_local.update(overrides)
+
+            try:
+                with YoutubeDL(ydl_opts_local) as ydl:
+                    ydl.download([video_url])
+            except Exception as e:
+                message = str(e).strip() or e.__class__.__name__
+                errors.append(f"{label}: {message}")
+                self._remove_partial_files(safe_title)
+                continue
+
+            downloaded_path = self._find_downloaded_file(safe_title)
+            if downloaded_path:
+                return downloaded_path
+
+            errors.append(f"{label}: 다운로드는 끝났지만 mp3 파일을 찾지 못했습니다")
+            self._remove_partial_files(safe_title)
+
+        self.last_error = "\n".join(errors)
+        return None
+
+    def _find_downloaded_file(self, safe_title: str):
+        """다운로드 결과 mp3 경로 찾기."""
+        expected_path = os.path.join(self.download_dir, f"{safe_title}.mp3")
+        if os.path.exists(expected_path):
+            return expected_path
+
+        try:
+            candidates = [
+                f for f in os.listdir(self.download_dir)
+                if f.startswith(safe_title) and f.endswith('.mp3')
+            ]
+        except OSError:
             return None
-        except Exception as e:
-            st.error(f"다운로드 실패: {e}")
+
+        if not candidates:
             return None
+        candidates.sort(
+            key=lambda x: os.path.getmtime(os.path.join(self.download_dir, x)),
+            reverse=True,
+        )
+        return os.path.join(self.download_dir, candidates[0])
+
+    def _remove_partial_files(self, safe_title: str):
+        """재시도를 방해하지 않도록 실패한 시도의 임시 파일 정리."""
+        for suffix in ('.part', '.ytdl', '.temp'):
+            path = os.path.join(self.download_dir, f"{safe_title}{suffix}")
+            if os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
 
 
 def main():
@@ -304,6 +391,11 @@ def main():
         st.markdown("---")
         st.caption("💡 **팁:** 채널 URL을 직접 입력하면 더 정확합니다")
         st.caption("예: `https://www.youtube.com/@channelname/videos`")
+        st.markdown("---")
+        if YTDLP_VERSION:
+            runtimes = ", ".join(downloader._js_runtimes().keys()) or "없음"
+            st.caption(f"yt-dlp {YTDLP_VERSION} · JS 런타임: {runtimes}")
+            st.caption(f"Python {sys.version.split()[0]}")
     
     # 채널 검색 섹션
     col1, col2 = st.columns([3, 1])
@@ -328,7 +420,7 @@ def main():
     
     # 자주 쓰는 채널 빠른 선택 버튼 (URL 사용 - 더 빠름)
     st.markdown("### ⚡ 자주 쓰는 채널")
-    quick_channel_epz = st.button("📻 English Podcast Zone", use_container_width=True)
+    quick_channel_bbc = st.button("🎧 BBC Learning English", use_container_width=True)
     quick_channel_bob = st.button("📺 Learn English with Bob the Canadian", use_container_width=True)
 
     # 공통 핸들러
@@ -353,10 +445,10 @@ def main():
                 st.session_state.videos = None
 
     # 빠른 선택 버튼 클릭 시 자동 검색 (URL 직접 사용으로 더 빠름)
-    if quick_channel_epz:
+    if quick_channel_bbc:
         quick_search(
-            channel_url="https://www.youtube.com/@EnglishPodcastZone/videos",
-            fallback_name="English Podcast Zone",
+            channel_url="https://www.youtube.com/@bbclearningenglish/videos",
+            fallback_name="BBC Learning English",
         )
     if quick_channel_bob:
         quick_search(
@@ -438,10 +530,12 @@ def main():
                 progress_bar = st.progress(0)
                 status_text = st.empty()
                 downloaded_files_list = []
+                failed_downloads = []
+                total_selected = len(selected_videos)
                 
                 for idx, video in enumerate(selected_videos):
-                    status_text.info(f"📥 다운로드 중: {video['title']}")
-                    progress_bar.progress((idx + 1) / len(selected_videos))
+                    status_text.info(f"📥 다운로드 중 ({idx + 1}/{total_selected}): {video['title']}")
+                    progress_bar.progress((idx + 1) / total_selected)
                     
                     downloaded_file = downloader.download_video(video['url'], video['title'])
                     
@@ -452,9 +546,30 @@ def main():
                             'path': downloaded_file,
                             'filename': os.path.basename(downloaded_file)
                         })
+                    else:
+                        failed_downloads.append({
+                            'title': downloader._normalize_visible_text(video['title']),
+                            'error': downloader.last_error or '알 수 없는 오류',
+                        })
                 
                 progress_bar.empty()
-                status_text.success("✅ 모든 다운로드가 완료되었습니다!")
+                success_count = len(downloaded_files_list)
+                if success_count == total_selected:
+                    status_text.success(f"✅ 모든 다운로드가 완료되었습니다! ({success_count}개)")
+                elif success_count > 0:
+                    status_text.warning(
+                        f"⚠️ {success_count}/{total_selected}개만 다운로드되었습니다. "
+                        f"실패한 {len(failed_downloads)}개는 아래 오류 내용을 확인하세요."
+                    )
+                else:
+                    status_text.error("❌ 다운로드에 실패했습니다. 아래 오류 내용을 확인하세요.")
+                
+                # 실패 원인 표시
+                if failed_downloads:
+                    with st.expander(f"❌ 다운로드 실패 원인 ({len(failed_downloads)}개)", expanded=(success_count == 0)):
+                        for failure in failed_downloads:
+                            st.markdown(f"**{failure['title']}**")
+                            st.code(failure['error'], language=None)
                 
                 # 다운로드된 파일 목록 표시
                 if downloaded_files_list:
