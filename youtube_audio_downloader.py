@@ -12,6 +12,7 @@ import time
 import io
 import shutil
 import sys
+import tempfile
 import unicodedata
 import re
 
@@ -29,22 +30,46 @@ try:
 except Exception:  # 구버전 yt-dlp 호환
     IMPERSONATE_CHROME = None
 
+# YouTube가 서버 IP를 차단했을 때 보여줄 안내 문구
+IP_BLOCK_HINT = (
+    "YouTube가 이 앱이 실행 중인 서버(Streamlit Cloud)의 IP를 차단해 "
+    "영상 데이터를 내려주지 않고 있습니다(HTTP 403 / 봇 확인). "
+    "yt-dlp를 최신판으로 맞추고 JS 런타임·클라이언트를 바꿔 모두 시도했지만 "
+    "서버 IP 자체가 막혀 있어 앱 코드만으로는 해결되지 않습니다.\n\n"
+    "**해결 방법(관리자 설정 필요)**\n"
+    "1. 주거용 프록시 사용: Streamlit 앱 설정 → Secrets 에 `YOUTUBE_PROXY = \"http://아이디:비밀번호@호스트:포트\"` 추가\n"
+    "2. YouTube 쿠키 사용: Secrets 에 `YOUTUBE_COOKIES = \"\"\"(Netscape 형식 cookies.txt 내용)\"\"\"` 추가\n"
+    "3. 내 PC에서 직접 실행(`streamlit run youtube_audio_downloader.py`)하면 보통 정상 동작합니다."
+)
+
+IP_BLOCK_MARKERS = (
+    '403: Forbidden',
+    "not a bot",
+    'The downloaded file is empty',
+    'The page needs to be reloaded',
+)
+
+
+def _secret(name: str) -> str:
+    """Streamlit Secrets 값을 안전하게 읽기(없으면 빈 문자열)."""
+    try:
+        value = st.secrets[name]
+    except Exception:
+        return ""
+    return str(value).strip() if value is not None else ""
+
 
 class YouTubeAudioDownloader:
     # YouTube가 데이터센터 IP를 차단(403 / 봇 확인)할 때 순서대로 시도할 설정 조합.
     # 앞의 설정이 실패하면 다음 클라이언트 조합으로 자동 재시도한다.
+    # (Streamlit Cloud 실제 서버에서 위 조합을 모두 검증한 결과를 바탕으로 3단계로 유지)
     DOWNLOAD_ATTEMPTS = (
         ('기본 설정', {}),
-        ('tv / web_embedded 클라이언트', {
-            'extractor_args': {'youtube': {'player_client': ['tv', 'tv_simply', 'web_embedded']}},
+        ('android_vr 클라이언트', {
+            'extractor_args': {'youtube': {'player_client': ['android_vr']}},
         }),
-        ('android_vr / ios 클라이언트', {
-            'extractor_args': {'youtube': {'player_client': ['android_vr', 'ios']}},
-            'format': 'bestaudio[protocol^=m3u8]/bestaudio/best',
-            'impersonate': IMPERSONATE_CHROME,
-        }),
-        ('mweb / web_safari 클라이언트', {
-            'extractor_args': {'youtube': {'player_client': ['mweb', 'web_safari']}},
+        ('web_safari HLS 클라이언트', {
+            'extractor_args': {'youtube': {'player_client': ['web_safari']}},
             'format': 'bestaudio[protocol^=m3u8]/bestaudio/best',
             'impersonate': IMPERSONATE_CHROME,
         }),
@@ -86,6 +111,14 @@ class YouTubeAudioDownloader:
             'socket_timeout': 30,
         }
 
+        # (선택) Streamlit Secrets 로 주거용 프록시 / YouTube 츄키를 넣을 수 있다.
+        proxy = _secret("YOUTUBE_PROXY")
+        if proxy:
+            self.ydl_opts['proxy'] = proxy
+        cookie_file = self._write_cookie_file(_secret("YOUTUBE_COOKIES"))
+        if cookie_file:
+            self.ydl_opts['cookiefile'] = cookie_file
+
         # 진행 표시 훅 연결
         self.ydl_opts['progress_hooks'].append(self._progress_hook)
         self.ydl_opts['postprocessor_hooks'].append(self._postprocessor_hook)
@@ -93,6 +126,20 @@ class YouTubeAudioDownloader:
         # Streamlit 세션 상태에 진행상황 저장용
         if 'progress' not in st.session_state:
             st.session_state.progress = None
+
+    @staticmethod
+    def _write_cookie_file(cookies_text: str):
+        """Secrets에 넣은 Netscape 형식 츄키 내용을 임시 파일로 저장."""
+        if not cookies_text:
+            return None
+        try:
+            path = os.path.join(tempfile.gettempdir(), 'yt_cookies.txt')
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(cookies_text if cookies_text.endswith('\n') else cookies_text + '\n')
+            os.chmod(path, 0o600)
+            return path
+        except OSError:
+            return None
 
     @staticmethod
     def _js_runtimes() -> Dict[str, Dict]:
@@ -566,6 +613,8 @@ def main():
                 
                 # 실패 원인 표시
                 if failed_downloads:
+                    if any(marker in failure['error'] for failure in failed_downloads for marker in IP_BLOCK_MARKERS):
+                        st.info(IP_BLOCK_HINT)
                     with st.expander(f"❌ 다운로드 실패 원인 ({len(failed_downloads)}개)", expanded=(success_count == 0)):
                         for failure in failed_downloads:
                             st.markdown(f"**{failure['title']}**")
@@ -599,66 +648,6 @@ def main():
                                 st.error(f"파일 읽기 오류: {e}")
                         
                         st.markdown("---")
-
-    # 임시 진단 모드 (?probe=1)
-    if 'probe' in st.query_params:
-        _render_probe(downloader)
-
-
-def _render_probe(downloader: "YouTubeAudioDownloader"):
-    """임시 진단 화면: ?probe=1 로 접근했을 때만 나타난다."""
-    st.markdown("---")
-    st.subheader("🔬 진단 모드 (임시)")
-    video_id = st.text_input("영상 ID", value="gQQ2QBkCuJ8", key="probe_video_id")
-    if not st.button("진단 실행", key="probe_run"):
-        return
-
-    configs = [
-        ('default', {}),
-        ('android_vr', {'extractor_args': {'youtube': {'player_client': ['android_vr']}}}),
-        ('web_safari(HLS)', {
-            'extractor_args': {'youtube': {'player_client': ['web_safari']}},
-            'format': 'bestaudio[protocol^=m3u8]/bestaudio/best',
-        }),
-        ('web_embedded', {'extractor_args': {'youtube': {'player_client': ['web_embedded']}}}),
-        ('tv_simply', {'extractor_args': {'youtube': {'player_client': ['tv_simply']}}}),
-        ('tv+web_embedded', {'extractor_args': {'youtube': {'player_client': ['tv', 'web_embedded']}}}),
-        ('android', {'extractor_args': {'youtube': {'player_client': ['android']}}}),
-        ('ios(HLS)', {
-            'extractor_args': {'youtube': {'player_client': ['ios']}},
-            'format': 'bestaudio[protocol^=m3u8]/bestaudio/best',
-        }),
-    ]
-
-    probe_dir = os.path.join(downloader.download_dir, 'probe')
-    os.makedirs(probe_dir, exist_ok=True)
-    base_opts = dict(downloader.ydl_opts)
-    base_opts['postprocessors'] = []  # 진단에서는 mp3 변환 생략
-    url = f"https://www.youtube.com/watch?v={video_id}"
-
-    for idx, (label, overrides) in enumerate(configs):
-        opts = dict(base_opts)
-        opts['outtmpl'] = os.path.join(probe_dir, f"{idx}_%(ext)s")
-        opts.update(overrides)
-        started = time.time()
-        try:
-            with YoutubeDL(opts) as ydl:
-                ydl.download([url])
-            files = [f for f in os.listdir(probe_dir) if f.startswith(f"{idx}_")]
-            if files:
-                size = sum(os.path.getsize(os.path.join(probe_dir, f)) for f in files)
-                result = f"OK · {size:,} bytes · {int(time.time() - started)}s"
-            else:
-                result = "결과 파일 없음"
-        except Exception as exc:
-            result = f"실패: {str(exc).strip() or exc.__class__.__name__}"
-        st.code(f"{label}: {result}", language=None)
-        for f in os.listdir(probe_dir):
-            if f.startswith(f"{idx}_"):
-                try:
-                    os.remove(os.path.join(probe_dir, f))
-                except OSError:
-                    pass
 
 
 if __name__ == "__main__":

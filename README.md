@@ -64,6 +64,16 @@ python youtube_audio_downloader.py
   - `https://www.youtube.com/c/channelname/videos`
   - `https://www.youtube.com/channel/CHANNEL_ID/videos`
 
+### `HTTP Error 403: Forbidden` / `Sign in to confirm you're not a bot` 이 뜨는 경우
+YouTube가 서버(데이터센터) IP를 차단하고 있을 때 생깁니다. Streamlit Cloud 같은 클라우드에서 실행하면 자주 발생하며, 어떤 yt-dlp 클라이언트 설정으로도 막히는 경우가 있습니다. 아래 순서로 확인하세요.
+
+1. `requirements.txt`의 yt-dlp가 최신인지 확인 (`pip install -U "yt-dlp[default,curl-cffi]"`)
+2. JavaScript 런타임이 있는지 확인 — 없으면 YouTube 챌린지 해결이 안 되어 403이 늘어납니다. 이 저장소는 `requirements.txt`의 `deno`, `packages.txt`의 `nodejs`로 해결합니다.
+3. 그래도 막히면 IP 문제입니다. 내 PC에서 실행하면 보통 정상 동작합니다.
+4. 필요하면 Streamlit Secrets로 다음을 설정할 수 있습니다 (앱을 고치지 않아도 됨).
+   - `YOUTUBE_PROXY = "http://아이디:비밀번호@호스트:포트"` — 주거용 프록시
+   - `YOUTUBE_COOKIES = """(Netscape 형식 cookies.txt 내용)"""` — YouTube 로그인 쿠키
+
 ## 라이선스
 
 이 프로그램은 교육 및 개인 사용 목적으로 제작되었습니다. 유튜브의 이용약관을 준수하여 사용하세요.
