@@ -66,6 +66,10 @@ UA = (
 
 KST = timezone(timedelta(hours=9))
 
+# 🎵 유튜브·타 사이트 탭에서 한 번에 가져오는 영상 개수(검색 결과 수).
+# 채널 영상 목록을 전부(수천 개) 받아오면 오래 걸리므로 3개만 가져온다.
+SEARCH_RESULT_LIMIT = 3
+
 # ---------------------------------------------------------------- 공통 유틸
 
 
@@ -432,7 +436,7 @@ class YouTubeAudioDownloader:
 
     # ------------------------------------------------------------ 채널 목록
 
-    def get_channel_videos(self, channel_name: str, max_results: int = 10) -> List[Dict]:
+    def get_channel_videos(self, channel_name: str, max_results: int = SEARCH_RESULT_LIMIT) -> List[Dict]:
         """
         채널명으로 최신 영상 목록 가져오기
 
@@ -502,12 +506,14 @@ class YouTubeAudioDownloader:
             st.error(f"오류 발생: {e}")
             return []
 
-    def _get_videos_from_url(self, channel_url: str, max_results: int = 10) -> Optional[List[Dict]]:
+    def _get_videos_from_url(self, channel_url: str, max_results: int = SEARCH_RESULT_LIMIT) -> Optional[List[Dict]]:
         """채널/재생목록 URL로부터 영상 목록 가져오기"""
         channel_opts = {
             'quiet': True,
             'no_warnings': True,
             'extract_flat': True,
+            # 앞의 max_results개만 요청해서 채널 전체 목록(수천 개)을 받아오지 않는다
+            'playlist_items': f'1:{max_results}',
         }
 
         try:
@@ -1009,9 +1015,9 @@ def render_youtube_tab(downloader: "YouTubeAudioDownloader"):
     def quick_search(channel_url: str, fallback_name: str):
         with st.spinner("채널을 검색하는 중..."):
             try:
-                videos = downloader._get_videos_from_url(channel_url, max_results=10)
+                videos = downloader._get_videos_from_url(channel_url, max_results=SEARCH_RESULT_LIMIT)
                 if not videos:
-                    videos = downloader.get_channel_videos(fallback_name, max_results=10)
+                    videos = downloader.get_channel_videos(fallback_name, max_results=SEARCH_RESULT_LIMIT)
                 if videos:
                     st.session_state.videos = videos
                     st.session_state.channel_input_value = ""
@@ -1044,7 +1050,7 @@ def render_youtube_tab(downloader: "YouTubeAudioDownloader"):
             videos = None
             if search_term.startswith('http'):
                 try:
-                    videos = downloader._get_videos_from_url(search_term, max_results=10)
+                    videos = downloader._get_videos_from_url(search_term, max_results=SEARCH_RESULT_LIMIT)
                 except Exception:
                     videos = None
                 if not videos:
@@ -1066,7 +1072,7 @@ def render_youtube_tab(downloader: "YouTubeAudioDownloader"):
                     st.stop()
             else:
                 try:
-                    videos = downloader.get_channel_videos(search_term, max_results=10)
+                    videos = downloader.get_channel_videos(search_term, max_results=SEARCH_RESULT_LIMIT)
                 except Exception as e:
                     st.error(f"오류 발생: {e}")
                     videos = None
