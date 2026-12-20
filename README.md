@@ -1,4 +1,4 @@
-# MP3 다운로더 (BBC 공식 · 유튜브 · 타 사이트)
+# YouTube 오디오 다운로드 (BBC 공식 · 유튜브 · 타 사이트)
 
 **BBC Learning English 공식 팟캐스트 MP3**를 유튜브를 거치지 않고 받고,
 유튜브 채널 영상과 **yt-dlp가 지원하는 다른 사이트·직접 MP3 링크**도 MP3로 저장하는 Streamlit 앱입니다.

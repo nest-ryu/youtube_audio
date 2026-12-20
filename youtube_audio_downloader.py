@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-MP3 다운로더 - Streamlit 버전
+YouTube 오디오 다운로드 - Streamlit 버전
 
 1) 🎧 BBC 공식 MP3 : BBC Learning English 공식 팟캐스트 RSS 피드에서 최신 에피소드를
    골라 유튜브를 거치지 않고 바로 MP3로 내려받습니다.
@@ -1184,12 +1184,12 @@ def render_youtube_tab(downloader: "YouTubeAudioDownloader"):
 def main():
     """Streamlit 메인 앱"""
     st.set_page_config(
-        page_title="MP3 다운로더 (BBC 공식 · 유튜브 · 타 사이트)",
+        page_title="YouTube 오디오 다운로드 (BBC 공식 · 유튜브 · 타 사이트)",
         page_icon="🎧",
         layout="wide",
     )
 
-    st.title("🎧 MP3 다운로더")
+    st.title("🎧 YouTube 오디오 다운로드")
     st.caption("BBC Learning English 공식 MP3 · 유튜브 채널 · 그 밖의 사이트")
 
     if 'downloader' not in st.session_state:
